@@ -1,0 +1,58 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { cents, parseReceipt, parseText, summarize } from "../src/lib/trip-split/ledger.ts";
+
+const people = ["Alex", "Casey", "Jordan", "Morgan"];
+const base = {
+  id: "expense", kind: "expense", title: "Dinner", amount: 10001, currency: "MXN",
+  payer: 0, members: [0, 1, 2, 3], items: [], day: "2026-11-29", status: "confirmed", hasReceipt: false, version: 1,
+};
+
+test("amounts support common thousands and decimal separators", () => {
+  assert.equal(cents("1,234.50"), 123450);
+  assert.equal(cents("1.234,50"), 123450);
+  assert.equal(cents("480"), 48000);
+  assert.equal(cents("1.2.3"), null);
+  assert.equal(cents("-30"), null);
+});
+
+test("group text recognizes payer, currency and optional named split", () => {
+  const first = parseText("Alex paid 480 MXN for the taxi", people);
+  assert.deepEqual([first.payer, first.amount, first.title, first.currency], [0, 48000, "the taxi", "MXN"]);
+  const second = parseText("19.40 USD | Drinks | casey | Alex, Morgan", people);
+  assert.deepEqual([second.payer, second.amount, second.title, second.currency, second.members],
+    [1, 1940, "Drinks", "USD", [0, 3]]);
+  assert.equal(parseText("Sam paid 1 for water", people).unknownPayer, true);
+  const trailing = parseText("480 MXN for the taxi paid by Alex", people);
+  assert.deepEqual([trailing.payer, trailing.title], [0, "the taxi"]);
+});
+
+test("receipt OCR ignores subtotal, and defers conflicting totals", () => {
+  assert.equal(parseReceipt("LA TAQUERIA\nSUBTOTAL 900.00\nTOTAL $1,045.00").amount, 104500);
+  assert.equal(parseReceipt("LA TAQUERIA\nTOTAL MXN 450.00\nTOTAL 500.00").amount, null);
+});
+
+test("split cents sum exactly, including when shares are itemized", () => {
+  const group = summarize([base])[0];
+  assert.deepEqual(group.balances, [7500, -2500, -2500, -2500]);
+  const dinner = { ...base, items: [
+    { title: "Guacamole", amount: 6001, members: [0, 1, 2] },
+    { title: "Tacos", amount: 4000, members: [3] },
+  ]};
+  const result = summarize([dinner])[0];
+  assert.equal(result.total, 10001);
+  assert.deepEqual(result.balances, [8000, -2000, -2000, -4000]);
+  assert.deepEqual(result.transfers, [
+    { from: 3, to: 0, amount: 4000 }, { from: 1, to: 0, amount: 2000 }, { from: 2, to: 0, amount: 2000 },
+  ]);
+});
+
+test("pending receipts and transfers don't inflate spending and currencies don't mix", () => {
+  const result = summarize([
+    base, { ...base, status: "pending" }, { ...base, currency: "USD" },
+    { ...base, kind: "transfer", amount: 2500, payer: 1, members: [0] },
+  ]);
+  assert.equal(result[0].total, 10001);
+  assert.deepEqual(result[0].balances, [5000, 0, -2500, -2500]);
+  assert.deepEqual(result[1].balances, [7500, -2500, -2500, -2500]);
+});
