@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, type FormEvent } from "react";
-import type { Ledger } from "@/lib/trip-split/ledger";
+import { isDisplayCurrency, validExchangeRate, type Ledger } from "@/lib/trip-split/ledger";
 import { api, readError, tokenPattern } from "./client";
 import styles from "./trip-split.module.css";
 
@@ -34,13 +34,30 @@ export default function TripAccess({ problem }: { problem?: string }) {
   function join(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
-    const token = String(form.get("link")).trim().split("#").at(-1) ?? "";
+    const link = String(form.get("link")).trim();
+    const token = link.split("#").at(-1) ?? "";
     if (!tokenPattern.test(token)) {
       setError("That link doesn’t look right. Paste the whole invite link.");
       return;
     }
+
+    const destination = new URL(window.location.pathname, window.location.origin);
+    destination.hash = token;
+    if (link.includes("#")) {
+      try {
+        const preferences = new URL(link, destination).searchParams;
+        const currency = preferences.get("currency") ?? "";
+        const rate = preferences.get("mxnPerUsd") ?? "";
+        if (isDisplayCurrency(currency)) destination.searchParams.set("currency", currency);
+        if (validExchangeRate(Number(rate))) destination.searchParams.set("mxnPerUsd", rate);
+      } catch {
+        // The token alone still opens the trip when the surrounding URL cannot be parsed.
+      }
+    }
+
     setError("");
-    window.location.hash = token;
+    if (destination.href === window.location.href) window.location.reload();
+    else window.location.assign(destination.href);
   }
 
   return (
