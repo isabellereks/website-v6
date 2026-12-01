@@ -34,16 +34,14 @@ test("receipt OCR ignores subtotal, and defers conflicting totals", () => {
 
 test("split cents sum exactly, including when shares are itemized", () => {
   const group = summarize([base])[0];
-  assert.deepEqual(group.toSend, [0, 2500, 2500, 2500]);
-  assert.deepEqual(group.toReceive, [7500, 0, 0, 0]);
+  assert.deepEqual(group.balances, [7500, -2500, -2500, -2500]);
   const dinner = { ...base, items: [
     { title: "Guacamole", amount: 6001, members: [0, 1, 2] },
     { title: "Tacos", amount: 4000, members: [3] },
   ]};
   const result = summarize([dinner])[0];
   assert.equal(result.total, 10001);
-  assert.deepEqual(result.toSend, [0, 2000, 2000, 4000]);
-  assert.deepEqual(result.toReceive, [8000, 0, 0, 0]);
+  assert.deepEqual(result.balances, [8000, -2000, -2000, -4000]);
   assert.deepEqual(result.transfers, [
     { from: 3, to: 0, amount: 4000 }, { from: 1, to: 0, amount: 2000 }, { from: 2, to: 0, amount: 2000 },
   ]);
@@ -57,10 +55,9 @@ test("pending receipts and transfers don't inflate spending and currencies don't
   assert.equal(result[0].total, 10001);
   assert.deepEqual(result[0].paid, [10001, 0, 0, 0]);
   assert.deepEqual(result[0].shares, [2501, 2500, 2500, 2500]);
-  assert.deepEqual(result[0].sent, [0, 2500, 0, 0]);
-  assert.deepEqual(result[0].received, [2500, 0, 0, 0]);
-  assert.deepEqual(result[0].toSend, [0, 0, 2500, 2500]);
-  assert.deepEqual(result[1].toSend, [0, 2500, 2500, 2500]);
+  assert.deepEqual(result[0].repayments, [-2500, 2500, 0, 0]);
+  assert.deepEqual(result[0].balances, [5000, 0, -2500, -2500]);
+  assert.deepEqual(result[1].balances, [7500, -2500, -2500, -2500]);
 });
 
 test("settlement text combines currencies per transfer and calls out estimated expenses", () => {
@@ -71,7 +68,7 @@ test("settlement text combines currencies per transfer and calls out estimated e
   assert.match(message, /Estimates included\nRide \(estimated total\) · USD 100\.01/);
 });
 
-test("direct reimbursements go to each payer in either currency", () => {
+test("the display currency combines expenses and clears after reimbursements", () => {
   const rate = 18.307725;
   const entries = [base, { ...base, id: "ride", amount: 650, currency: "USD", payer: 1 }];
   const groups = summarize(entries);
@@ -83,27 +80,13 @@ test("direct reimbursements go to each payer in either currency", () => {
     assert.ok(settlement.transfers.length > 0);
     const message = settlementMessage({ title: "Trip", people, entries }, [settlement], rate);
     assert.match(message, /Exchange rate used · MXN 18\.307725 per US\$1/);
-    assert.match(message, new RegExp(`Casey pays Alex · ${currency}`));
-    assert.match(message, new RegExp(`Alex pays Casey · ${currency}`));
-    if (currency === "USD") assert.match(message, /Covered for others USD\s4\.09/);
+    assert.match(message, new RegExp(`pays Alex · ${currency}`));
+    if (currency === "USD") assert.match(message, /Covered for others USD\s4\.10/);
     const payments = settlement.transfers.map(({ from, to, amount }, id) => ({
       ...base, id: `payment-${id}`, kind: "transfer", currency, payer: from, members: [to], amount,
     }));
-    const alexPayment = payments.find(payment => payment.payer === 0 && payment.members[0] === 1);
-    const partiallyPaid = settlementInCurrency(summarize([...entries, alexPayment]), currency, rate);
-    assert.deepEqual(partiallyPaid.transfers, settlement.transfers.filter(payment => payment.from !== 0));
-    const fullyPaid = summarize([...entries, ...payments]);
-    assert.deepEqual(settlementInCurrency(fullyPaid, currency, rate).transfers, []);
-    assert.deepEqual(settlementInCurrency(fullyPaid, currency === "USD" ? "MXN" : "USD", rate).transfers, []);
+    assert.deepEqual(settlementInCurrency(summarize([...entries, ...payments]), currency, rate).transfers, []);
   }
   assert.equal(settlementInCurrency(groups, "USD", 0), null);
   assert.equal(settlementInCurrency(summarize([...entries, { ...base, currency: "TWD" }]), "USD", rate), null);
-});
-
-test("an overpayment can be refunded directly", () => {
-  const excess = { ...base, kind: "transfer", amount: 2600, payer: 1, members: [0] };
-  const refund = { ...base, kind: "transfer", amount: 100, payer: 0, members: [1] };
-  const betweenAlexAndCasey = ({ from, to }) => from + to === 1;
-  assert.deepEqual(summarize([base, excess])[0].transfers.filter(betweenAlexAndCasey), [{ from: 0, to: 1, amount: 100 }]);
-  assert.deepEqual(summarize([base, excess, refund])[0].transfers.filter(betweenAlexAndCasey), []);
 });

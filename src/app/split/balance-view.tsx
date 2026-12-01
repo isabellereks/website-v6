@@ -74,12 +74,11 @@ export default function BalanceView({ ledger, groups, exchangeRate, onDraft, onM
         </ul>
         <p className={styles.sectionFooter}>Copies what each person should send and how their share was calculated.</p>
       </section>
-      {groups.map(({ currency, total, transfers, shares, paid, coveredForOthers, sent, received, toReceive, toSend }) => (
+      {groups.map(({ currency, total, transfers, balances, shares, paid, coveredForOthers, repayments }) => (
         <div key={currency}>
           <section className={styles.section}>
             <h2 className={styles.sectionHeader}>Settle Up{groups.length > 1 ? " · " + currency : ""}</h2>
             <PaymentList transfers={transfers} people={people} currency={currency} onDraft={onDraft} />
-            <p className={styles.sectionFooter}>Send each payment directly to the person who covered the bill.</p>
           </section>
           <section className={styles.section}>
             <h2 className={styles.sectionHeader}>Shares and payments{groups.length > 1 ? " · " + currency : ""}</h2>
@@ -92,13 +91,21 @@ export default function BalanceView({ ledger, groups, exchangeRate, onDraft, onM
                     <span className={styles.balanceDetail}>Share {fmt(shares[id], currency)}</span>
                     <span className={styles.balanceDetail}>Paid toward bills {fmt(paid[id], currency)}</span>
                     {coveredForOthers[id] > 0 && <span className={styles.balanceDetail}>Covered for others {fmt(coveredForOthers[id], currency)}</span>}
-                    {sent[id] > 0 && <span className={styles.balanceDetail}>Reimbursements sent {fmt(sent[id], currency)}</span>}
-                    {received[id] > 0 && <span className={styles.balanceDetail}>Reimbursements received {fmt(received[id], currency)}</span>}
+                    {repayments[id] !== 0 && (
+                      <span className={styles.balanceDetail}>
+                        Reimbursements {repayments[id] > 0 ? "sent" : "received"} {fmt(Math.abs(repayments[id]), currency)}
+                      </span>
+                    )}
                   </span>
                   <span className={styles.balanceStatus}>
-                    {toSend[id] > 0 && <span className={styles.negative}>Send {fmt(toSend[id], currency)}</span>}
-                    {toReceive[id] > 0 && <span className={styles.positive}>Receive {fmt(toReceive[id], currency)}</span>}
-                    {toSend[id] === 0 && toReceive[id] === 0 && <span className={styles.balanceDetail}>Settled</span>}
+                    {balances[id] !== 0 ? (
+                      <>
+                        <span className={styles.balanceDetail}>{balances[id] > 0 ? "Gets back" : "Still owes"}</span>
+                        <span className={balances[id] > 0 ? styles.positive : styles.negative}>
+                          {fmt(Math.abs(balances[id]), currency)}
+                        </span>
+                      </>
+                    ) : <span className={styles.balanceDetail}>Settled</span>}
                   </span>
                 </li>
               ))}
