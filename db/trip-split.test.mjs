@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cents, parseReceipt, parseText, settlementMessage, summarize } from "../src/lib/trip-split/ledger.ts";
+import { cents, parseReceipt, parseText, settlementMessage, summarize, usdSettlement } from "../src/lib/trip-split/ledger.ts";
 
 const people = ["Alex", "Casey", "Jordan", "Morgan"];
 const base = {
@@ -66,4 +66,23 @@ test("settlement text combines currencies per transfer and calls out estimated e
   assert.match(message, /Casey pays Alex · MXN 25\.00 \+ USD 25\.00/);
   assert.match(message, /Alex · Share MXN 25\.01 \+ USD 25\.01 · Paid toward bills MXN 100\.01 \+ USD 100\.01/);
   assert.match(message, /Estimates included\nRide \(estimated total\) · USD 100\.01/);
+});
+
+test("USD settlement offsets bills across currencies and clears after USD payments", () => {
+  const rate = 18.307725;
+  const entries = [base, { ...base, id: "ride", amount: 650, currency: "USD", payer: 1 }];
+  const groups = summarize(entries);
+  const settlement = usdSettlement(groups, rate);
+  assert.equal(settlement.currency, "USD");
+  assert.ok(settlement.transfers.length > 0);
+  const message = settlementMessage({ title: "Trip", people, entries }, groups, settlement);
+  assert.match(message, /USD estimate at MXN 18\.307725 per US\$1/);
+  assert.match(message, /Covered for others USD\s4\.10/);
+  assert.doesNotMatch(message, /pays .*MXN/);
+  const payments = settlement.transfers.map(({ from, to, amount }, id) => ({
+    ...base, id: `payment-${id}`, kind: "transfer", currency: "USD", payer: from, members: [to], amount,
+  }));
+  assert.deepEqual(usdSettlement(summarize([...entries, ...payments]), rate).transfers, []);
+  assert.equal(usdSettlement(groups, 0), null);
+  assert.equal(usdSettlement(summarize([...entries, { ...base, currency: "TWD" }]), rate), null);
 });

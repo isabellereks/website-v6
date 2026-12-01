@@ -196,6 +196,24 @@ button.row:active { background: var(--ios-fill-strong); }
   line-height: 18px;
 }
 .balanceStatus { display: grid; gap: 1px; text-align: right; }
+.settlementRate {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 16px;
+  margin-bottom: 8px;
+  background: var(--ios-card);
+  border-radius: 10px;
+}
+.settlementRate input {
+  width: 10ch;
+  min-height: 32px;
+  text-align: right;
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ios-label);
+}
 
 .rowAction, .rowDestructive, .rowAdd {
   width: 100%;

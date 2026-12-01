@@ -40,7 +40,9 @@ function TripLedger({ token }: { token: string }) {
   const [toast, setToast] = useState("");
   const [draft, setDraft] = useState<Draft | null>(null);
   const [preparing, setPreparing] = useState(false);
-  const [view, setView] = useState<"expenses" | "balances">("expenses");
+  const [view, setView] = useState<"expenses" | "balances">(() =>
+    typeof window !== "undefined" && new URLSearchParams(window.location.search).has("mxnPerUsd")
+      ? "balances" : "expenses");
   const cameraInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const batch = useRef<string[]>([]);

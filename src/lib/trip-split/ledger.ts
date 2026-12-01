@@ -112,10 +112,31 @@ export function splitOf(amount: number, payer: number, members: number[]) {
   return order.map((id, index): [number, number] => [id, base + Number(index < remainder)]);
 }
 
+export type Payment = { from: number; to: number; amount: number };
+
+function settlementTransfers(balances: number[]) {
+  const byAmount = (a: { amount: number; id: number }, b: { amount: number; id: number }) =>
+    b.amount - a.amount || a.id - b.id;
+  const owed = balances.map((amount, id) => ({ id, amount })).filter(x => x.amount > 0).sort(byAmount);
+  const debt = balances.map((amount, id) => ({ id, amount: -amount })).filter(x => x.amount > 0).sort(byAmount);
+  const transfers: Payment[] = [];
+
+  while (owed.length && debt.length) {
+    const amount = Math.min(owed[0].amount, debt[0].amount);
+    transfers.push({ from: debt[0].id, to: owed[0].id, amount });
+    owed[0].amount -= amount;
+    debt[0].amount -= amount;
+    if (!owed[0].amount) owed.shift();
+    if (!debt[0].amount) debt.shift();
+  }
+  return transfers;
+}
+
 export function summarize(entries: Entry[]) {
   return currencies.map(currency => {
     const paid = allMembers.map(() => 0);
     const shares = allMembers.map(() => 0);
+    const coveredForOthers = allMembers.map(() => 0);
     const repayments = allMembers.map(() => 0);
     let total = 0;
 
@@ -129,34 +150,42 @@ export function summarize(entries: Entry[]) {
         paid[entry.payer] += entry.amount;
         const parts = entry.items.length ? entry.items : [entry];
         for (const part of parts) {
-          for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) shares[id] += share;
+          for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) {
+            shares[id] += share;
+            if (id !== entry.payer) coveredForOthers[entry.payer] += share;
+          }
         }
       }
     }
 
     const balances = paid.map((amount, id) => amount - shares[id] + repayments[id]);
-    const byAmount = (a: {amount: number; id: number}, b: {amount: number; id: number}) =>
-      b.amount - a.amount || a.id - b.id;
-    const owed = balances.map((amount, id) => ({id, amount})).filter(x => x.amount > 0).sort(byAmount);
-    const debt = balances.map((amount, id) => ({id, amount: -amount})).filter(x => x.amount > 0).sort(byAmount);
-    const transfers: {from: number; to: number; amount: number}[] = [];
-
-    while (owed.length && debt.length) {
-      const amount = Math.min(owed[0].amount, debt[0].amount);
-      transfers.push({from: debt[0].id, to: owed[0].id, amount});
-      owed[0].amount -= amount;
-      debt[0].amount -= amount;
-      if (!owed[0].amount) owed.shift();
-      if (!debt[0].amount) debt.shift();
-    }
-    return {currency, total, paid, shares, repayments, balances, transfers};
+    return {currency, total, paid, shares, coveredForOthers, repayments, balances, transfers: settlementTransfers(balances)};
   });
 }
 
-export function settlementMessage({ title, people, entries }: Ledger, groups: ReturnType<typeof summarize>) {
+type BalanceGroups = ReturnType<typeof summarize>;
+
+export function usdSettlement(groups: BalanceGroups, mxnPerUsd: number) {
+  if (!Number.isFinite(mxnPerUsd) || mxnPerUsd < 0.01) return null;
+  const active = groups.filter(group => group.total || group.transfers.length);
+  const mxn = active.find(group => group.currency === "MXN");
+  if (!mxn || active.some(group => group.currency !== "MXN" && group.currency !== "USD")) return null;
+  const usd = active.find(group => group.currency === "USD");
+  const converted = mxn.balances.map(amount => amount / mxnPerUsd);
+  const rounded = converted.map(Math.floor);
+  if (rounded.some(amount => !Number.isSafeInteger(amount))) return null;
+  const remaining = -rounded.reduce((sum, amount) => sum + amount, 0);
+  // Give the leftover cents to the largest fractions so the converted balances sum to zero.
+  const order = [...allMembers].sort((a, b) => (converted[b] - rounded[b]) - (converted[a] - rounded[a]));
+  const balances = rounded.map((amount, id) => amount + Number(order.indexOf(id) < remaining) + (usd?.balances[id] ?? 0));
+  return { rate: mxnPerUsd, currency: "USD" as const, transfers: settlementTransfers(balances) };
+}
+
+export function settlementMessage({ title, people, entries }: Ledger, groups: BalanceGroups,
+  settlement?: NonNullable<ReturnType<typeof usdSettlement>>) {
   const payments = new Map<string, { from: number; to: number; amounts: string[] }>();
 
-  for (const { currency, transfers } of groups) {
+  for (const { currency, transfers } of settlement ? [settlement] : groups) {
     for (const { from, to, amount } of transfers) {
       const key = `${from}-${to}`;
       const payment = payments.get(key) ?? { from, to, amounts: [] };
@@ -165,21 +194,32 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Re
     }
   }
 
-  const total = groups.filter(group => group.total).map(group => money(group.total, group.currency));
+  const rate = settlement?.rate ?? 1;
+  function asUsd(getAmount: (group: BalanceGroups[number]) => number) {
+    return money(Math.round(groups.reduce((sum, group) => sum +
+      getAmount(group) / (group.currency === "MXN" ? rate : 1), 0)), "USD");
+  }
+
+  const total = settlement ? [asUsd(group => group.total)]
+    : groups.filter(group => group.total).map(group => money(group.total, group.currency));
   const estimates = entries.filter(entry => entry.kind === "expense" && entry.status === "confirmed" && entry.amount
     && /\b(?:est(?:imate[ds]?)?|approx(?:imate)?)\b/i.test(entry.title));
   const breakdown = people.map((name, id) => {
-    const shares = groups.filter(group => group.shares[id]).map(group => money(group.shares[id], group.currency));
-    const paid = groups.filter(group => group.paid[id]).map(group => money(group.paid[id], group.currency));
-    const repayments = groups.filter(group => group.repayments[id]).map(group => {
-      const direction = group.repayments[id] > 0 ? "sent" : "received";
-      return `${money(Math.abs(group.repayments[id]), group.currency)} ${direction}`;
-    });
+    const shares = settlement ? [asUsd(group => group.shares[id])]
+      : groups.filter(group => group.shares[id]).map(group => money(group.shares[id], group.currency));
+    const paid = settlement ? [asUsd(group => group.paid[id])]
+      : groups.filter(group => group.paid[id]).map(group => money(group.paid[id], group.currency));
+    const covered = settlement && groups.some(group => group.coveredForOthers[id])
+      ? [`Covered for others ${asUsd(group => group.coveredForOthers[id])}`] : [];
     return [
       name,
       `Share ${shares.join(" + ") || "0"}`,
       `Paid toward bills ${paid.join(" + ") || "0"}`,
-      ...(repayments.length ? [`Reimbursements ${repayments.join(", ")}`] : []),
+      ...covered,
+      ...groups.filter(group => group.repayments[id]).map(group => {
+        const direction = group.repayments[id] > 0 ? "sent" : "received";
+        return `Reimbursements ${money(Math.abs(group.repayments[id]), group.currency)} ${direction}`;
+      }),
     ].join(" · ");
   });
 
@@ -189,6 +229,7 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Re
     payments.size ? "What to send" : "Everyone’s settled up.",
     ...[...payments.values()].sort((a, b) => a.from - b.from || a.to - b.to)
       .map(({ from, to, amounts }) => `${people[from]} pays ${people[to]} · ${amounts.join(" + ")}`),
+    ...(settlement ? [`USD estimate at MXN ${settlement.rate} per US$1.`] : []),
     ...(total.length ? ["", `Group spending · ${total.join(" + ")}`] : []),
     "",
     "Shares and amounts already paid",
