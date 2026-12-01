@@ -114,52 +114,71 @@ export function splitOf(amount: number, payer: number, members: number[]) {
 
 export type Payment = { from: number; to: number; amount: number };
 
-function settlementTransfers(balances: number[]) {
-  const byAmount = (a: { amount: number; id: number }, b: { amount: number; id: number }) =>
-    b.amount - a.amount || a.id - b.id;
-  const owed = balances.map((amount, id) => ({ id, amount })).filter(x => x.amount > 0).sort(byAmount);
-  const debt = balances.map((amount, id) => ({ id, amount: -amount })).filter(x => x.amount > 0).sort(byAmount);
+function sum(amounts: number[]) {
+  return amounts.reduce((total, amount) => total + amount, 0);
+}
+
+function settlementTransfers(charges: number[][], reimbursements: number[][], cleared: boolean[][] = []) {
   const transfers: Payment[] = [];
 
-  while (owed.length && debt.length) {
-    const amount = Math.min(owed[0].amount, debt[0].amount);
-    transfers.push({ from: debt[0].id, to: owed[0].id, amount });
-    owed[0].amount -= amount;
-    debt[0].amount -= amount;
-    if (!owed[0].amount) owed.shift();
-    if (!debt[0].amount) debt.shift();
+  for (const from of allMembers) {
+    for (const to of allMembers.slice(from + 1)) {
+      const due = cleared[from]?.[to] ? 0 : charges[to][from] - reimbursements[from][to];
+      const reverseDue = cleared[to]?.[from] ? 0 : charges[from][to] - reimbursements[to][from];
+      // Preserve both expense debts. Only an overpayment can create a refund in the other direction.
+      const outgoing = due < 0 || reverseDue < 0 ? due - reverseDue : due;
+      const incoming = due < 0 || reverseDue < 0 ? reverseDue - due : reverseDue;
+      if (outgoing > 0) transfers.push({ from, to, amount: outgoing });
+      if (incoming > 0) transfers.push({ from: to, to: from, amount: incoming });
+    }
   }
-  return transfers;
+
+  return transfers.sort((a, b) => b.amount - a.amount || a.from - b.from || a.to - b.to);
+}
+
+function paymentTotals(transfers: Payment[]) {
+  return {
+    toSend: allMembers.map(id => sum(transfers.filter(payment => payment.from === id).map(payment => payment.amount))),
+    toReceive: allMembers.map(id => sum(transfers.filter(payment => payment.to === id).map(payment => payment.amount))),
+  };
+}
+
+function currencySummary(currency: Currency, charges: number[][], reimbursements: number[][], cleared?: boolean[][]) {
+  const paid = charges.map(sum);
+  const transfers = settlementTransfers(charges, reimbursements, cleared);
+  const { toSend, toReceive } = paymentTotals(transfers);
+  return {
+    currency, charges, reimbursements, paid, transfers,
+    total: sum(paid),
+    shares: allMembers.map(id => sum(charges.map(row => row[id]))),
+    coveredForOthers: paid.map((amount, id) => amount - charges[id][id]),
+    sent: reimbursements.map(sum),
+    received: allMembers.map(id => sum(reimbursements.map(row => row[id]))),
+    toSend, toReceive,
+    balances: toReceive.map((amount, id) => amount - toSend[id]),
+  };
 }
 
 export function summarize(entries: Entry[]) {
   return currencies.map(currency => {
-    const paid = allMembers.map(() => 0);
-    const shares = allMembers.map(() => 0);
-    const coveredForOthers = allMembers.map(() => 0);
-    const repayments = allMembers.map(() => 0);
-    let total = 0;
+    const charges = allMembers.map(() => allMembers.map(() => 0));
+    const reimbursements = allMembers.map(() => allMembers.map(() => 0));
 
     for (const entry of entries) {
       if (entry.status !== "confirmed" || entry.currency !== currency || !entry.amount) continue;
       if (entry.kind === "transfer") {
-        repayments[entry.payer] += entry.amount;
-        repayments[entry.members[0]] -= entry.amount;
-      } else {
-        total += entry.amount;
-        paid[entry.payer] += entry.amount;
-        const parts = entry.items.length ? entry.items : [entry];
-        for (const part of parts) {
-          for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) {
-            shares[id] += share;
-            if (id !== entry.payer) coveredForOthers[entry.payer] += share;
-          }
+        reimbursements[entry.payer][entry.members[0]] += entry.amount;
+        continue;
+      }
+      const parts = entry.items.length ? entry.items : [entry];
+      for (const part of parts) {
+        for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) {
+          charges[entry.payer][id] += share;
         }
       }
     }
 
-    const balances = paid.map((amount, id) => amount - shares[id] + repayments[id]);
-    return {currency, total, paid, shares, coveredForOthers, repayments, balances, transfers: settlementTransfers(balances)};
+    return currencySummary(currency, charges, reimbursements);
   });
 }
 
@@ -182,14 +201,22 @@ export function convertAmount(amount: number, from: Currency, to: DisplayCurrenc
   return from === to ? amount : Math.round(amount * conversionFactor(to, mxnPerUsd));
 }
 
-function convertShares(amounts: number[], factor: number) {
+function convertShares(amounts: number[], factor: number, total = Math.round(sum(amounts) * factor)) {
   const converted = amounts.map(amount => amount * factor);
   const rounded = converted.map(Math.floor);
-  const total = Math.round(amounts.reduce((sum, amount) => sum + amount, 0) * factor);
-  const remaining = total - rounded.reduce((sum, amount) => sum + amount, 0);
+  const remaining = total - sum(rounded);
   // Allocate leftover cents so the displayed shares add up to the converted total.
   const order = [...allMembers].sort((a, b) => (converted[b] - rounded[b]) - (converted[a] - rounded[a]));
   return rounded.map((amount, id) => amount + Number(order.indexOf(id) < remaining));
+}
+
+function mergeCurrencies(current: BalanceGroups[number] | undefined, other: BalanceGroups[number], factor: number) {
+  const convertedPaid = convertShares(other.paid, factor);
+  const charges = other.charges.map((row, payee) =>
+    convertShares(row, factor, convertedPaid[payee]).map((amount, debtor) => amount + (current?.charges[payee][debtor] ?? 0)));
+  const reimbursements = other.reimbursements.map((row, from) =>
+    row.map((amount, to) => Math.round(amount * factor) + (current?.reimbursements[from][to] ?? 0)));
+  return { charges, reimbursements };
 }
 
 export function settlementInCurrency(groups: BalanceGroups, currency: DisplayCurrency, mxnPerUsd: number) {
@@ -203,19 +230,18 @@ export function settlementInCurrency(groups: BalanceGroups, currency: DisplayCur
   if (!other) return current ?? null;
 
   const factor = conversionFactor(currency, mxnPerUsd);
-  const fields = ["paid", "shares", "coveredForOthers", "repayments"] as const;
-  if (fields.some(field => other[field].some(amount => !Number.isSafeInteger(Math.floor(amount * factor))))) return null;
+  if (!Number.isSafeInteger(Math.round(other.total * factor))
+    || other.reimbursements.some(row => row.some(amount => !Number.isSafeInteger(Math.round(amount * factor))))) return null;
 
-  const totals = (field: typeof fields[number]) =>
-    convertShares(other[field], factor).map((amount, id) => amount + (current?.[field][id] ?? 0));
-  const paid = totals("paid");
-  const shares = totals("shares");
-  const coveredForOthers = totals("coveredForOthers");
-  const repayments = totals("repayments");
-  const balances = paid.map((amount, id) => amount - shares[id] + repayments[id]);
-  const total = shares.reduce((sum, amount) => sum + amount, 0);
-
-  return { currency, total, paid, shares, coveredForOthers, repayments, balances, transfers: settlementTransfers(balances) };
+  const { charges, reimbursements } = mergeCurrencies(current, other, factor);
+  // Honor a payment that exactly covered the displayed share in the currency it was paid in.
+  const inOtherCurrency = current && other.sent.some(Boolean)
+    ? mergeCurrencies(other, current, conversionFactor(otherCurrency, mxnPerUsd))
+    : null;
+  const cleared = inOtherCurrency && other.reimbursements.map((row, from) =>
+    row.map((amount, to) => amount > 0
+      && inOtherCurrency.charges[to][from] === inOtherCurrency.reimbursements[from][to]));
+  return currencySummary(currency, charges, reimbursements, cleared ?? undefined);
 }
 
 export function settlementMessage({ title, people, entries }: Ledger, groups: BalanceGroups, mxnPerUsd?: number) {
@@ -243,17 +269,17 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Ba
       `Share ${shares.join(" + ") || "0"}`,
       `Paid toward bills ${paid.join(" + ") || "0"}`,
       ...(covered.length ? [`Covered for others ${covered.join(" + ")}`] : []),
-      ...groups.filter(group => group.repayments[id]).map(group => {
-        const direction = group.repayments[id] > 0 ? "sent" : "received";
-        return `Reimbursements ${money(Math.abs(group.repayments[id]), group.currency)} ${direction}`;
-      }),
+      ...groups.flatMap(({ currency, sent, received }) => [
+        ...(sent[id] ? [`Reimbursements sent ${money(sent[id], currency)}`] : []),
+        ...(received[id] ? [`Reimbursements received ${money(received[id], currency)}`] : []),
+      ]),
     ].join(" · ");
   });
 
   return [
     `${title} · Expense split`,
     "",
-    payments.size ? "What to send" : "Everyone’s settled up.",
+    payments.size ? "What to send directly" : "Everyone’s settled up.",
     ...[...payments.values()].sort((a, b) => a.from - b.from || a.to - b.to)
       .map(({ from, to, amounts }) => `${people[from]} pays ${people[to]} · ${amounts.join(" + ")}`),
     ...(mxnPerUsd ? [`Exchange rate used · MXN ${mxnPerUsd} per US$1.`] : []),
