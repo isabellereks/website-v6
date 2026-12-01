@@ -1,14 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
-import { parseText, summarize, tripDay, type Entry, type Ledger } from "@/lib/trip-split/ledger";
+import { money as fmt, parseText, tripDay, type Entry, type Ledger } from "@/lib/trip-split/ledger";
+import BalanceView from "./balance-view";
 import EntryEditor from "./entry-editor";
 import { blankDraft, type Draft } from "./draft";
 import { preparePhoto } from "./receipt";
 import TripAccess from "./trip-access";
 import { api, getInvite, readError, subscribeInvite } from "./client";
 import { Avatar, Icon } from "./ui";
-import { money as fmt } from "@/lib/trip-split/ledger";
 import styles from "./trip-split.module.css";
 
 const emptyInvite = () => "";
@@ -118,16 +118,6 @@ function TripLedger({ token }: { token: string }) {
     reviewText(lines[0], ledger.people);
   }
 
-  function exportLedger() {
-    const data = new Blob([JSON.stringify(ledger, null, 2)], {type: "application/json"});
-    const url = URL.createObjectURL(data);
-    const link = document.createElement("a");
-    link.href = url;
-    link.download = "trip-split-ledger.json";
-    link.click();
-    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
-
   async function shareText(data: ShareData, fallback: string) {
     try {
       if (navigator.share) {
@@ -146,15 +136,7 @@ function TripLedger({ token }: { token: string }) {
     return <div className={styles.loading} role="status"><span className={styles.spinner} /></div>;
   }
 
-  const balance = summarize(ledger.entries).filter(group => group.total || group.transfers.length);
   const people = ledger.people;
-
-  function shareBalances() {
-    const lines = balance.flatMap(({ currency, transfers }) =>
-      transfers.map(({ from, to, amount }) => people[from] + " → " + people[to] + "  " + fmt(amount, currency)));
-    const text = [ledger!.title, ...(lines.length ? lines : ["Everyone’s settled up."])].join("\n");
-    void shareText({ text }, text);
-  }
 
   return (
     <div className={styles.shell}>
@@ -223,60 +205,8 @@ function TripLedger({ token }: { token: string }) {
             <p>Snap a receipt or tap New Expense.</p>
           </div>
         )
-      ) : balance.length ? (
-        <>
-          {balance.map(({ currency, total, transfers, balances }) => (
-            <div key={currency}>
-              <section className={styles.section}>
-                <h2 className={styles.sectionHeader}>Settle Up{balance.length > 1 ? " · " + currency : ""}</h2>
-                <ul className={styles.group}>
-                  {transfers.length ? transfers.map(({ from, to, amount }) => (
-                    <li key={from + "-" + to} className={styles.row}>
-                      <Avatar name={people[from]} index={from} size={38} />
-                      <span className={styles.rowText}>
-                        <span className={styles.rowTitle}>{people[from]} → {people[to]}</span>
-                        <span className={styles.rowDetail}>{fmt(amount, currency)}</span>
-                      </span>
-                      <button type="button" className={styles.capsule} onClick={() =>
-                        setDraft(blankDraft({ kind: "transfer", currency, amount, payer: from, members: [to] }))}>
-                        Mark Paid
-                      </button>
-                    </li>
-                  )) : (
-                    <li className={styles.row}><span className={styles.rowTitle}>Everyone’s settled up.</span></li>
-                  )}
-                </ul>
-              </section>
-              <section className={styles.section}>
-                <h2 className={styles.sectionHeader}>Everyone{balance.length > 1 ? " · " + currency : ""}</h2>
-                <ul className={styles.group}>
-                  {people.map((name, id) => (
-                    <li key={name} className={styles.row}>
-                      <Avatar name={name} index={id} size={38} />
-                      <span className={styles.rowText}><span className={styles.rowTitle}>{name}</span></span>
-                      <span className={balances[id] > 0 ? styles.positive : balances[id] < 0 ? styles.negative : styles.rowDetail}>
-                        {balances[id] > 0 ? "+" : balances[id] < 0 ? "−" : ""}
-                        {balances[id] ? fmt(Math.abs(balances[id]), currency) : "Even"}
-                      </span>
-                    </li>
-                  ))}
-                </ul>
-                <p className={styles.sectionFooter}>{fmt(total, currency)} spent so far.</p>
-              </section>
-            </div>
-          ))}
-          <section className={styles.section}>
-            <ul className={styles.group}>
-              <li><button type="button" className={styles.rowAction} onClick={shareBalances}>Share Balances</button></li>
-              <li><button type="button" className={styles.rowAction} onClick={exportLedger}>Export ledger</button></li>
-            </ul>
-          </section>
-        </>
       ) : (
-        <div className={styles.empty}>
-          <h2>All Even</h2>
-          <p>Balances appear after the first expense.</p>
-        </div>
+        <BalanceView ledger={ledger} onDraft={setDraft} onMessage={flash} />
       )}
 
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={photoChosen} />

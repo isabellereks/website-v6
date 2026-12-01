@@ -114,24 +114,27 @@ export function splitOf(amount: number, payer: number, members: number[]) {
 
 export function summarize(entries: Entry[]) {
   return currencies.map(currency => {
-    const balances = allMembers.map(() => 0);
+    const paid = allMembers.map(() => 0);
+    const shares = allMembers.map(() => 0);
+    const repayments = allMembers.map(() => 0);
     let total = 0;
 
     for (const entry of entries) {
       if (entry.status !== "confirmed" || entry.currency !== currency || !entry.amount) continue;
-      balances[entry.payer] += entry.amount;
-
       if (entry.kind === "transfer") {
-        balances[entry.members[0]] -= entry.amount;
+        repayments[entry.payer] += entry.amount;
+        repayments[entry.members[0]] -= entry.amount;
       } else {
         total += entry.amount;
+        paid[entry.payer] += entry.amount;
         const parts = entry.items.length ? entry.items : [entry];
         for (const part of parts) {
-          for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) balances[id] -= share;
+          for (const [id, share] of splitOf(part.amount!, entry.payer, part.members)) shares[id] += share;
         }
       }
     }
 
+    const balances = paid.map((amount, id) => amount - shares[id] + repayments[id]);
     const byAmount = (a: {amount: number; id: number}, b: {amount: number; id: number}) =>
       b.amount - a.amount || a.id - b.id;
     const owed = balances.map((amount, id) => ({id, amount})).filter(x => x.amount > 0).sort(byAmount);
@@ -146,8 +149,53 @@ export function summarize(entries: Entry[]) {
       if (!owed[0].amount) owed.shift();
       if (!debt[0].amount) debt.shift();
     }
-    return {currency, total, balances, transfers};
+    return {currency, total, paid, shares, repayments, balances, transfers};
   });
+}
+
+export function settlementMessage({ title, people, entries }: Ledger, groups: ReturnType<typeof summarize>) {
+  const payments = new Map<string, { from: number; to: number; amounts: string[] }>();
+
+  for (const { currency, transfers } of groups) {
+    for (const { from, to, amount } of transfers) {
+      const key = `${from}-${to}`;
+      const payment = payments.get(key) ?? { from, to, amounts: [] };
+      payment.amounts.push(money(amount, currency));
+      payments.set(key, payment);
+    }
+  }
+
+  const total = groups.filter(group => group.total).map(group => money(group.total, group.currency));
+  const estimates = entries.filter(entry => entry.kind === "expense" && entry.status === "confirmed" && entry.amount
+    && /\b(?:est(?:imate[ds]?)?|approx(?:imate)?)\b/i.test(entry.title));
+  const breakdown = people.map((name, id) => {
+    const shares = groups.filter(group => group.shares[id]).map(group => money(group.shares[id], group.currency));
+    const paid = groups.filter(group => group.paid[id]).map(group => money(group.paid[id], group.currency));
+    const repayments = groups.filter(group => group.repayments[id]).map(group => {
+      const direction = group.repayments[id] > 0 ? "sent" : "received";
+      return `${money(Math.abs(group.repayments[id]), group.currency)} ${direction}`;
+    });
+    return [
+      name,
+      `Share ${shares.join(" + ") || "0"}`,
+      `Paid toward bills ${paid.join(" + ") || "0"}`,
+      ...(repayments.length ? [`Reimbursements ${repayments.join(", ")}`] : []),
+    ].join(" · ");
+  });
+
+  return [
+    `${title} · Expense split`,
+    "",
+    payments.size ? "What to send" : "Everyone’s settled up.",
+    ...[...payments.values()].sort((a, b) => a.from - b.from || a.to - b.to)
+      .map(({ from, to, amounts }) => `${people[from]} pays ${people[to]} · ${amounts.join(" + ")}`),
+    ...(total.length ? ["", `Group spending · ${total.join(" + ")}`] : []),
+    "",
+    "Shares and amounts already paid",
+    ...breakdown,
+    ...(estimates.length ? ["", "Estimates included", ...estimates.map(entry =>
+      `${entry.title} · ${money(entry.amount!, entry.currency)}`)] : []),
+  ].join("\n");
 }
 
 const moneyFormats = new Map(currencies.map(currency => [

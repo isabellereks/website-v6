@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cents, parseReceipt, parseText, summarize } from "../src/lib/trip-split/ledger.ts";
+import { cents, parseReceipt, parseText, settlementMessage, summarize } from "../src/lib/trip-split/ledger.ts";
 
 const people = ["Alex", "Casey", "Jordan", "Morgan"];
 const base = {
@@ -53,6 +53,17 @@ test("pending receipts and transfers don't inflate spending and currencies don't
     { ...base, kind: "transfer", amount: 2500, payer: 1, members: [0] },
   ]);
   assert.equal(result[0].total, 10001);
+  assert.deepEqual(result[0].paid, [10001, 0, 0, 0]);
+  assert.deepEqual(result[0].shares, [2501, 2500, 2500, 2500]);
+  assert.deepEqual(result[0].repayments, [-2500, 2500, 0, 0]);
   assert.deepEqual(result[0].balances, [5000, 0, -2500, -2500]);
   assert.deepEqual(result[1].balances, [7500, -2500, -2500, -2500]);
+});
+
+test("settlement text combines currencies per transfer and calls out estimated expenses", () => {
+  const entries = [base, { ...base, currency: "USD", title: "Ride (estimated total)" }];
+  const message = settlementMessage({ title: "Trip", people, entries }, summarize(entries)).replace(/\s(?=\d)/g, " ");
+  assert.match(message, /Casey pays Alex · MXN 25\.00 \+ USD 25\.00/);
+  assert.match(message, /Alex · Share MXN 25\.01 \+ USD 25\.01 · Paid toward bills MXN 100\.01 \+ USD 100\.01/);
+  assert.match(message, /Estimates included\nRide \(estimated total\) · USD 100\.01/);
 });

@@ -190,6 +190,12 @@ button.row:active { background: var(--ios-fill-strong); }
 .positive, .negative { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .positive { color: var(--ios-green); }
 .negative { color: var(--ios-label); }
+.balanceDetail {
+  color: var(--ios-secondary);
+  font-size: 13px;
+  line-height: 18px;
+}
+.balanceStatus { display: grid; gap: 1px; text-align: right; }
 
 .rowAction, .rowDestructive, .rowAdd {
   width: 100%;
