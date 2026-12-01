@@ -114,13 +114,13 @@
   letter-spacing: -0.08px;
   transition: background-color 200ms var(--ease), box-shadow 200ms var(--ease);
 }
-.segment button[aria-selected="true"], .segmentSmall button[aria-selected="true"] {
+.segment button[aria-selected="true"], .segmentSmall button:is([aria-selected="true"], [aria-pressed="true"]) {
   background: var(--ios-card);
   font-weight: 600;
   box-shadow: 0 3px 8px rgba(0, 0, 0, 0.12), 0 3px 1px rgba(0, 0, 0, 0.04);
 }
 @media (prefers-color-scheme: dark) {
-  .segment button[aria-selected="true"], .segmentSmall button[aria-selected="true"] { background: #636366; }
+  .segment button[aria-selected="true"], .segmentSmall button:is([aria-selected="true"], [aria-pressed="true"]) { background: #636366; }
 }
 .segmentSmall { width: 168px; }
 .segmentSmall button { height: 26px; }
@@ -196,24 +196,36 @@ button.row:active { background: var(--ios-fill-strong); }
   line-height: 18px;
 }
 .balanceStatus { display: grid; gap: 1px; text-align: right; }
-.settlementRate {
+.displayCurrency {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  padding: 10px 16px;
-  margin-bottom: 8px;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-top: 12px;
+}
+.displayCurrency .segmentSmall { width: 132px; }
+.displayCurrency .segmentSmall button { height: 36px; }
+.settlementRate {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
   background: var(--ios-card);
-  border-radius: 10px;
+  border-radius: 9px;
+  font-size: 13px;
+  color: var(--ios-secondary);
 }
 .settlementRate input {
-  width: 10ch;
-  min-height: 32px;
+  width: 9ch;
+  min-height: 40px;
   text-align: right;
   font-size: 16px;
   font-variant-numeric: tabular-nums;
   color: var(--ios-label);
+  appearance: textfield;
 }
+.settlementRate input::-webkit-inner-spin-button { appearance: none; }
 
 .rowAction, .rowDestructive, .rowAdd {
   width: 100%;

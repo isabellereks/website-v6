@@ -1,7 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ChangeEvent, type FormEvent } from "react";
-import { money as fmt, parseText, tripDay, type Entry, type Ledger } from "@/lib/trip-split/ledger";
+import {
+  convertAmount, isDisplayCurrency, money as fmt, parseText, settlementInCurrency, summarize, tripDay,
+  validExchangeRate, type DisplayCurrency, type Entry, type Ledger,
+} from "@/lib/trip-split/ledger";
 import BalanceView from "./balance-view";
 import EntryEditor from "./entry-editor";
 import { blankDraft, type Draft } from "./draft";
@@ -34,6 +37,74 @@ function byDay(entries: Entry[]) {
   return [...days];
 }
 
+function ExpenseList({ entries, people, formatAmount, onOpen }: {
+  entries: Entry[];
+  people: string[];
+  formatAmount: (entry: Entry) => string | null;
+  onOpen: (entry: Entry) => void;
+}) {
+  return entries.length ? byDay(entries).map(([day, entries]) => (
+    <section key={day} className={styles.section}>
+      <h2 className={styles.sectionHeader}>{dayLabel(day)}</h2>
+      <ul className={styles.group}>
+        {entries.map(entry => {
+          const transfer = entry.kind === "transfer";
+          const pending = entry.status === "pending";
+          const shared = entry.items.length ? entry.items.length + " items"
+            : entry.members.length === people.length ? "split with everyone"
+            : "split with " + listNames(entry.members.map(id => people[id]));
+          return (
+            <li key={entry.id}>
+              <button type="button" className={styles.row} onClick={() => onOpen(entry)}>
+                <Avatar name={people[entry.payer]} index={entry.payer} size={38} />
+                <span className={styles.rowText}>
+                  <span className={styles.rowTitle}>
+                    {transfer ? people[entry.payer] + " paid " + people[entry.members[0]] : entry.title}
+                  </span>
+                  <span className={pending ? styles.rowPending : styles.rowDetail}>
+                    {pending ? "Needs a total" : transfer ? "Payment" : people[entry.payer] + " paid · " + shared}
+                  </span>
+                </span>
+                <span className={styles.rowValue}>
+                  {formatAmount(entry)}
+                </span>
+                <span className={styles.chevron}><Icon name="chevron" size={13} /></span>
+              </button>
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  )) : (
+    <div className={styles.empty}>
+      <span className={styles.emptyIcon}><Icon name="camera" size={48} /></span>
+      <h2>No Expenses</h2>
+      <p>Snap a receipt or tap New Expense.</p>
+    </div>
+  );
+}
+
+type DisplaySettings = { currency: DisplayCurrency | null; rateInput: string };
+
+function currencyView(entries: Entry[], display: DisplaySettings) {
+  const nativeGroups = summarize(entries);
+  const activeGroups = nativeGroups.filter(group => group.total || group.transfers.length);
+  const supportsToggle = entries.length > 0 && entries.every(entry => isDisplayCurrency(entry.currency));
+  const currency = display.currency ?? (entries.every(entry => entry.currency === "USD") ? "USD" : "MXN");
+  const rate = Number(display.rateInput);
+  const converted = supportsToggle ? settlementInCurrency(nativeGroups, currency, rate) : null;
+  const showRatePrompt = supportsToggle && !converted && activeGroups.some(group => group.currency !== currency);
+
+  function entryValue(entry: Entry) {
+    if (entry.amount === null) return null;
+    if (!supportsToggle || !validExchangeRate(rate)) return fmt(entry.amount, entry.currency);
+    return fmt(convertAmount(entry.amount, entry.currency, currency, rate), currency);
+  }
+
+
+  return { currency, rate, supportsToggle, converted, activeGroups, showRatePrompt, entryValue };
+}
+
 function TripLedger({ token }: { token: string }) {
   const [ledger, setLedger] = useState<Ledger | null>(null);
   const [issue, setIssue] = useState("");
@@ -43,6 +114,12 @@ function TripLedger({ token }: { token: string }) {
   const [view, setView] = useState<"expenses" | "balances">(() =>
     typeof window !== "undefined" && new URLSearchParams(window.location.search).has("mxnPerUsd")
       ? "balances" : "expenses");
+  const [display, setDisplay] = useState<DisplaySettings>(() => {
+    const params = new URLSearchParams(typeof window === "undefined" ? "" : window.location.search);
+    const currency = params.get("currency") ?? "";
+    const rateInput = params.get("mxnPerUsd") ?? "";
+    return { currency: isDisplayCurrency(currency) ? currency : rateInput ? "USD" : null, rateInput };
+  });
   const cameraInput = useRef<HTMLInputElement>(null);
   const photoInput = useRef<HTMLInputElement>(null);
   const batch = useRef<string[]>([]);
@@ -133,12 +210,23 @@ function TripLedger({ token }: { token: string }) {
     }
   }
 
+  function updateDisplay(currency: DisplayCurrency, rateInput: string) {
+    setDisplay({ currency, rateInput });
+    const url = new URL(window.location.href);
+    url.searchParams.set("currency", currency);
+    if (rateInput) url.searchParams.set("mxnPerUsd", rateInput);
+    else url.searchParams.delete("mxnPerUsd");
+    window.history.replaceState(window.history.state, "", url);
+  }
+
   if (!ledger) {
     if (issue) return <TripAccess problem={issue} />;
     return <div className={styles.loading} role="status"><span className={styles.spinner} /></div>;
   }
 
   const people = ledger.people;
+  const { currency, rate, supportsToggle, converted, activeGroups, showRatePrompt, entryValue } =
+    currencyView(ledger.entries, display);
 
   return (
     <div className={styles.shell}>
@@ -156,6 +244,23 @@ function TripLedger({ token }: { token: string }) {
         <button role="tab" aria-selected={view === "balances"} onClick={() => setView("balances")}>Balances</button>
       </div>
 
+      {supportsToggle && (
+        <div className={styles.displayCurrency}>
+          <div className={styles.segmentSmall} role="group" aria-label="Display currency">
+            {(["MXN", "USD"] as const).map(option => (
+              <button key={option} type="button" aria-pressed={currency === option}
+                onClick={() => updateDisplay(option, display.rateInput)}>{option}</button>
+            ))}
+          </div>
+          <div className={styles.settlementRate}>
+            <label htmlFor="settlement-rate">MXN per US$1</label>
+            <input id="settlement-rate" type="number" inputMode="decimal" min="0.01" max="1000" step="any"
+              value={display.rateInput} onChange={event => updateDisplay(currency, event.currentTarget.value)}
+              placeholder="Enter rate" />
+          </div>
+        </div>
+      )}
+      {showRatePrompt && <p className={styles.sectionFooter} role="status">Enter an exchange rate to see all amounts in {currency}.</p>}
       {issue && <p className={styles.banner} role="alert">{issue}</p>}
       {pasting && (
         <form onSubmit={submitText} className={styles.quickEntry}>
@@ -168,47 +273,11 @@ function TripLedger({ token }: { token: string }) {
       )}
 
       {view === "expenses" ? (
-        ledger.entries.length ? byDay(ledger.entries).map(([day, entries]) => (
-          <section key={day} className={styles.section}>
-            <h2 className={styles.sectionHeader}>{dayLabel(day)}</h2>
-            <ul className={styles.group}>
-              {entries.map(entry => {
-                const transfer = entry.kind === "transfer";
-                const pending = entry.status === "pending";
-                const shared = entry.items.length ? entry.items.length + " items"
-                  : entry.members.length === people.length ? "split with everyone"
-                  : "split with " + listNames(entry.members.map(id => people[id]));
-                return (
-                  <li key={entry.id}>
-                    <button type="button" className={styles.row} onClick={() => setDraft({ ...entry })}>
-                      <Avatar name={people[entry.payer]} index={entry.payer} size={38} />
-                      <span className={styles.rowText}>
-                        <span className={styles.rowTitle}>
-                          {transfer ? people[entry.payer] + " paid " + people[entry.members[0]] : entry.title}
-                        </span>
-                        <span className={pending ? styles.rowPending : styles.rowDetail}>
-                          {pending ? "Needs a total" : transfer ? "Payment" : people[entry.payer] + " paid · " + shared}
-                        </span>
-                      </span>
-                      <span className={styles.rowValue}>
-                        {entry.amount !== null && fmt(entry.amount, entry.currency)}
-                      </span>
-                      <span className={styles.chevron}><Icon name="chevron" size={13} /></span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          </section>
-        )) : (
-          <div className={styles.empty}>
-            <span className={styles.emptyIcon}><Icon name="camera" size={48} /></span>
-            <h2>No Expenses</h2>
-            <p>Snap a receipt or tap New Expense.</p>
-          </div>
-        )
-      ) : (
-        <BalanceView ledger={ledger} onDraft={setDraft} onMessage={flash} />
+        <ExpenseList entries={ledger.entries} people={people} formatAmount={entryValue}
+          onOpen={entry => setDraft({ ...entry })} />
+      ) : !showRatePrompt && (
+        <BalanceView ledger={ledger} groups={converted ? [converted] : activeGroups}
+          exchangeRate={converted ? rate : undefined} onDraft={setDraft} onMessage={flash} />
       )}
 
       <input type="file" accept="image/*" capture="environment" hidden ref={cameraInput} onChange={photoChosen} />

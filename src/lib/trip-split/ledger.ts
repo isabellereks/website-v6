@@ -163,29 +163,65 @@ export function summarize(entries: Entry[]) {
   });
 }
 
-type BalanceGroups = ReturnType<typeof summarize>;
+export type DisplayCurrency = "MXN" | "USD";
+export type BalanceGroups = ReturnType<typeof summarize>;
 
-export function usdSettlement(groups: BalanceGroups, mxnPerUsd: number) {
-  if (!Number.isFinite(mxnPerUsd) || mxnPerUsd < 0.01) return null;
-  const active = groups.filter(group => group.total || group.transfers.length);
-  const mxn = active.find(group => group.currency === "MXN");
-  if (!mxn || active.some(group => group.currency !== "MXN" && group.currency !== "USD")) return null;
-  const usd = active.find(group => group.currency === "USD");
-  const converted = mxn.balances.map(amount => amount / mxnPerUsd);
-  const rounded = converted.map(Math.floor);
-  if (rounded.some(amount => !Number.isSafeInteger(amount))) return null;
-  const remaining = -rounded.reduce((sum, amount) => sum + amount, 0);
-  // Give the leftover cents to the largest fractions so the converted balances sum to zero.
-  const order = [...allMembers].sort((a, b) => (converted[b] - rounded[b]) - (converted[a] - rounded[a]));
-  const balances = rounded.map((amount, id) => amount + Number(order.indexOf(id) < remaining) + (usd?.balances[id] ?? 0));
-  return { rate: mxnPerUsd, currency: "USD" as const, transfers: settlementTransfers(balances) };
+export function isDisplayCurrency(currency: string): currency is DisplayCurrency {
+  return currency === "MXN" || currency === "USD";
 }
 
-export function settlementMessage({ title, people, entries }: Ledger, groups: BalanceGroups,
-  settlement?: NonNullable<ReturnType<typeof usdSettlement>>) {
+export function validExchangeRate(rate: number) {
+  return Number.isFinite(rate) && rate >= 0.01 && rate <= 1000;
+}
+
+function conversionFactor(currency: DisplayCurrency, mxnPerUsd: number) {
+  return currency === "USD" ? 1 / mxnPerUsd : mxnPerUsd;
+}
+
+export function convertAmount(amount: number, from: Currency, to: DisplayCurrency, mxnPerUsd: number) {
+  return from === to ? amount : Math.round(amount * conversionFactor(to, mxnPerUsd));
+}
+
+function convertShares(amounts: number[], factor: number) {
+  const converted = amounts.map(amount => amount * factor);
+  const rounded = converted.map(Math.floor);
+  const total = Math.round(amounts.reduce((sum, amount) => sum + amount, 0) * factor);
+  const remaining = total - rounded.reduce((sum, amount) => sum + amount, 0);
+  // Allocate leftover cents so the displayed shares add up to the converted total.
+  const order = [...allMembers].sort((a, b) => (converted[b] - rounded[b]) - (converted[a] - rounded[a]));
+  return rounded.map((amount, id) => amount + Number(order.indexOf(id) < remaining));
+}
+
+export function settlementInCurrency(groups: BalanceGroups, currency: DisplayCurrency, mxnPerUsd: number) {
+  if (!validExchangeRate(mxnPerUsd)) return null;
+  const active = groups.filter(group => group.total || group.transfers.length);
+  if (!active.length || active.some(group => !isDisplayCurrency(group.currency))) return null;
+
+  const current = groups.find(group => group.currency === currency);
+  const otherCurrency = currency === "USD" ? "MXN" : "USD";
+  const other = groups.find(group => group.currency === otherCurrency);
+  if (!other) return current ?? null;
+
+  const factor = conversionFactor(currency, mxnPerUsd);
+  const fields = ["paid", "shares", "coveredForOthers", "repayments"] as const;
+  if (fields.some(field => other[field].some(amount => !Number.isSafeInteger(Math.floor(amount * factor))))) return null;
+
+  const totals = (field: typeof fields[number]) =>
+    convertShares(other[field], factor).map((amount, id) => amount + (current?.[field][id] ?? 0));
+  const paid = totals("paid");
+  const shares = totals("shares");
+  const coveredForOthers = totals("coveredForOthers");
+  const repayments = totals("repayments");
+  const balances = paid.map((amount, id) => amount - shares[id] + repayments[id]);
+  const total = shares.reduce((sum, amount) => sum + amount, 0);
+
+  return { currency, total, paid, shares, coveredForOthers, repayments, balances, transfers: settlementTransfers(balances) };
+}
+
+export function settlementMessage({ title, people, entries }: Ledger, groups: BalanceGroups, mxnPerUsd?: number) {
   const payments = new Map<string, { from: number; to: number; amounts: string[] }>();
 
-  for (const { currency, transfers } of settlement ? [settlement] : groups) {
+  for (const { currency, transfers } of groups) {
     for (const { from, to, amount } of transfers) {
       const key = `${from}-${to}`;
       const payment = payments.get(key) ?? { from, to, amounts: [] };
@@ -194,28 +230,19 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Ba
     }
   }
 
-  const rate = settlement?.rate ?? 1;
-  function asUsd(getAmount: (group: BalanceGroups[number]) => number) {
-    return money(Math.round(groups.reduce((sum, group) => sum +
-      getAmount(group) / (group.currency === "MXN" ? rate : 1), 0)), "USD");
-  }
-
-  const total = settlement ? [asUsd(group => group.total)]
-    : groups.filter(group => group.total).map(group => money(group.total, group.currency));
+  const display = groups.length === 1 && isDisplayCurrency(groups[0].currency) ? groups[0].currency : null;
+  const total = groups.filter(group => group.total).map(group => money(group.total, group.currency));
   const estimates = entries.filter(entry => entry.kind === "expense" && entry.status === "confirmed" && entry.amount
     && /\b(?:est(?:imate[ds]?)?|approx(?:imate)?)\b/i.test(entry.title));
   const breakdown = people.map((name, id) => {
-    const shares = settlement ? [asUsd(group => group.shares[id])]
-      : groups.filter(group => group.shares[id]).map(group => money(group.shares[id], group.currency));
-    const paid = settlement ? [asUsd(group => group.paid[id])]
-      : groups.filter(group => group.paid[id]).map(group => money(group.paid[id], group.currency));
-    const covered = settlement && groups.some(group => group.coveredForOthers[id])
-      ? [`Covered for others ${asUsd(group => group.coveredForOthers[id])}`] : [];
+    const shares = groups.filter(group => group.shares[id]).map(group => money(group.shares[id], group.currency));
+    const paid = groups.filter(group => group.paid[id]).map(group => money(group.paid[id], group.currency));
+    const covered = groups.filter(group => group.coveredForOthers[id]).map(group => money(group.coveredForOthers[id], group.currency));
     return [
       name,
       `Share ${shares.join(" + ") || "0"}`,
       `Paid toward bills ${paid.join(" + ") || "0"}`,
-      ...covered,
+      ...(covered.length ? [`Covered for others ${covered.join(" + ")}`] : []),
       ...groups.filter(group => group.repayments[id]).map(group => {
         const direction = group.repayments[id] > 0 ? "sent" : "received";
         return `Reimbursements ${money(Math.abs(group.repayments[id]), group.currency)} ${direction}`;
@@ -229,13 +256,17 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Ba
     payments.size ? "What to send" : "Everyone’s settled up.",
     ...[...payments.values()].sort((a, b) => a.from - b.from || a.to - b.to)
       .map(({ from, to, amounts }) => `${people[from]} pays ${people[to]} · ${amounts.join(" + ")}`),
-    ...(settlement ? [`USD estimate at MXN ${settlement.rate} per US$1.`] : []),
+    ...(mxnPerUsd ? [`Exchange rate used · MXN ${mxnPerUsd} per US$1.`] : []),
     ...(total.length ? ["", `Group spending · ${total.join(" + ")}`] : []),
     "",
     "Shares and amounts already paid",
     ...breakdown,
-    ...(estimates.length ? ["", "Estimates included", ...estimates.map(entry =>
-      `${entry.title} · ${money(entry.amount!, entry.currency)}`)] : []),
+    ...(estimates.length ? ["", "Estimates included", ...estimates.map(entry => {
+      const price = display && mxnPerUsd
+        ? money(convertAmount(entry.amount!, entry.currency, display, mxnPerUsd), display)
+        : money(entry.amount!, entry.currency);
+      return `${entry.title} · ${price}`;
+    })] : []),
   ].join("\n");
 }
 
