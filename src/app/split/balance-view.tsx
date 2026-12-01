@@ -1,6 +1,6 @@
 "use client";
 
-import { money as fmt, settlementMessage, type BalanceGroups, type Currency, type Ledger, type Payment } from "@/lib/trip-split/ledger";
+import { money as fmt, reimbursementBreakdown, settlementMessage, type BalanceGroups, type Currency, type Ledger, type Payment } from "@/lib/trip-split/ledger";
 import { blankDraft, type Draft } from "./draft";
 import { Avatar } from "./ui";
 import styles from "./trip-split.module.css";
@@ -40,8 +40,28 @@ function PaymentList({ transfers, people, currency, onDraft }: {
   );
 }
 
+function ReimbursementSummary({ rows, currency }: {
+  rows: ReturnType<typeof reimbursementBreakdown>;
+  currency: Currency;
+}) {
+  return (
+    <section className={styles.section}>
+      <h2 className={styles.sectionHeader}>How the reimbursement adds up</h2>
+      <dl className={`${styles.groupBox} ${styles.reimbursementSummary}`}>
+        {rows.map(({ label, amount }) => (
+          <div key={label}>
+            <dt>{label}</dt>
+            <dd>{fmt(amount, currency)}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  );
+}
+
 export default function BalanceView({ ledger, groups, exchangeRate, onDraft, onMessage }: BalanceViewProps) {
   const people = ledger.people;
+  const reimbursement = groups.length === 1 ? reimbursementBreakdown(groups[0], people) : [];
 
   function exportLedger() {
     const data = new Blob([JSON.stringify(ledger, null, 2)], {type: "application/json"});
@@ -80,6 +100,7 @@ export default function BalanceView({ ledger, groups, exchangeRate, onDraft, onM
             <h2 className={styles.sectionHeader}>Settle Up{groups.length > 1 ? " · " + currency : ""}</h2>
             <PaymentList transfers={transfers} people={people} currency={currency} onDraft={onDraft} />
           </section>
+          {reimbursement.length > 0 && <ReimbursementSummary rows={reimbursement} currency={currency} />}
           <section className={styles.section}>
             <h2 className={styles.sectionHeader}>Shares and payments{groups.length > 1 ? " · " + currency : ""}</h2>
             <ul className={styles.group}>
@@ -110,7 +131,7 @@ export default function BalanceView({ ledger, groups, exchangeRate, onDraft, onM
                 </li>
               ))}
             </ul>
-            <p className={styles.sectionFooter}>{fmt(total, currency)} spent so far.</p>
+            {reimbursement.length === 0 && <p className={styles.sectionFooter}>{fmt(total, currency)} spent so far.</p>}
           </section>
         </div>
       ))}

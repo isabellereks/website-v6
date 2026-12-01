@@ -218,6 +218,25 @@ export function settlementInCurrency(groups: BalanceGroups, currency: DisplayCur
   return { currency, total, paid, shares, coveredForOthers, repayments, balances, transfers: settlementTransfers(balances) };
 }
 
+export function reimbursementBreakdown({ paid, shares, total }: BalanceGroups[number], people: string[]) {
+  const recipients = allMembers.filter(id => paid[id] > shares[id]);
+  if (recipients.length !== 1) return [];
+
+  const [recipient] = recipients;
+  const others = allMembers.filter(id => id !== recipient && paid[id] > 0);
+  const paidByOthers = total - paid[recipient];
+
+  return [
+    { label: "Total group spending", amount: total },
+    ...(paidByOthers === 0 ? [] : [{
+      label: others.length === 1 ? `Minus what ${people[others[0]]} paid` : "Minus what others paid",
+      amount: paidByOthers,
+    }]),
+    { label: `Minus ${people[recipient]}’s own share`, amount: shares[recipient] },
+    { label: `${people[recipient]}’s total reimbursement`, amount: paid[recipient] - shares[recipient] },
+  ];
+}
+
 export function settlementMessage({ title, people, entries }: Ledger, groups: BalanceGroups, mxnPerUsd?: number) {
   const payments = new Map<string, { from: number; to: number; amounts: string[] }>();
 
@@ -232,6 +251,7 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Ba
 
   const display = groups.length === 1 && isDisplayCurrency(groups[0].currency) ? groups[0].currency : null;
   const total = groups.filter(group => group.total).map(group => money(group.total, group.currency));
+  const reimbursement = groups.length === 1 ? reimbursementBreakdown(groups[0], people) : [];
   const estimates = entries.filter(entry => entry.kind === "expense" && entry.status === "confirmed" && entry.amount
     && /\b(?:est(?:imate[ds]?)?|approx(?:imate)?)\b/i.test(entry.title));
   const breakdown = people.map((name, id) => {
@@ -257,7 +277,9 @@ export function settlementMessage({ title, people, entries }: Ledger, groups: Ba
     ...[...payments.values()].sort((a, b) => a.from - b.from || a.to - b.to)
       .map(({ from, to, amounts }) => `${people[from]} pays ${people[to]} · ${amounts.join(" + ")}`),
     ...(mxnPerUsd ? [`Exchange rate used · MXN ${mxnPerUsd} per US$1.`] : []),
-    ...(total.length ? ["", `Group spending · ${total.join(" + ")}`] : []),
+    ...(reimbursement.length ? ["", "How the reimbursement adds up",
+      ...reimbursement.map(({ label, amount }) => `${label} · ${money(amount, groups[0].currency)}`)]
+      : total.length ? ["", `Group spending · ${total.join(" + ")}`] : []),
     "",
     "Shares and amounts already paid",
     ...breakdown,

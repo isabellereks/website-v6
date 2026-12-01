@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cents, parseReceipt, parseText, settlementInCurrency, settlementMessage, summarize } from "../src/lib/trip-split/ledger.ts";
+import { cents, parseReceipt, parseText, reimbursementBreakdown, settlementInCurrency, settlementMessage, summarize } from "../src/lib/trip-split/ledger.ts";
 
 const people = ["Alex", "Casey", "Jordan", "Morgan"];
 const base = {
@@ -89,4 +89,20 @@ test("the display currency combines expenses and clears after reimbursements", (
   }
   assert.equal(settlementInCurrency(groups, "USD", 0), null);
   assert.equal(settlementInCurrency(summarize([...entries, { ...base, currency: "TWD" }]), "USD", rate), null);
+});
+
+
+test("the payment explanation reconciles group spending to a sole reimbursement", () => {
+  const entries = [base, {
+    ...base, amount: 4000, payer: 1, items: [{ title: "Solo lunch", amount: 4000, members: [1] }],
+  }];
+  const [group] = summarize(entries);
+  const rows = reimbursementBreakdown(group, people);
+  assert.deepEqual(rows.map(row => row.amount), [14001, 4000, 2501, 7500]);
+  assert.match(settlementMessage({ title: "Trip", people, entries }, [group]), /Alex’s total reimbursement · MXN\s75\.00/);
+
+  const caseyPayment = { ...base, kind: "transfer", amount: 2500, payer: 1, members: [0] };
+  const [partlyReimbursed] = summarize([...entries, caseyPayment]);
+  assert.deepEqual(reimbursementBreakdown(partlyReimbursed, people), rows);
+  assert.equal(partlyReimbursed.balances[0], 5000);
 });
